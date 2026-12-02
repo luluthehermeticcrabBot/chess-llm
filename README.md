@@ -100,6 +100,14 @@ python tournament.py --resume --no-tui
 
 # Force decisive games with unbalanced opening positions
 python tournament.py --round-robin stockfish:5 stockfish:10 --openings unbalanced
+
+# Local models via Docker Model Runner against a weak Stockfish, no delay
+# (pull first: docker model pull ai/qwen3.5:9B-UD-Q4_K_XL, ai/ministral3:3B-Q4_K_M)
+python tournament.py --round-robin \
+    docker/ai/qwen3.5:9B-UD-Q4_K_XL \
+    docker/ai/ministral3:3B-Q4_K_M \
+    stockfish:4 \
+    --elo --delay 0 --games 2
 ```
 
 Tournament PGNs go to `games/`, one file per game. ELO ratings go to `ratings.json` (`--elo-db` to change the path).
