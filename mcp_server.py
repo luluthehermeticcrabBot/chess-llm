@@ -157,12 +157,15 @@ class Lobby:
     only built-in players' moves and webhook POSTs run in worker threads."""
 
     def __init__(self, *, move_timeout: float = 300, webhooks: bool = False,
-                 webhook_hosts=(), elo_path: str | None = None,
+                 webhook_hosts=(), loopback_webhooks: bool = True, elo_path: str | None = None,
                  games_dir: str | None = "games", player_factory=None):
         self.games: dict[str, Game] = {}
         self.move_timeout = move_timeout
         self.webhooks = webhooks
-        self.webhook_hosts = LOOPBACK_HOSTS | {h.lower() for h in webhook_hosts}
+        # A remote client must not reach the server's own localhost services,
+        # so --allow-remote drops the loopback default (main passes False).
+        base = LOOPBACK_HOSTS if loopback_webhooks else frozenset()
+        self.webhook_hosts = base | {h.lower() for h in webhook_hosts}
         self.games_dir = games_dir
         self.elo = None
         if elo_path:
@@ -617,7 +620,7 @@ def main(argv: list[str] | None = None):
                         help="allow seats to register a webhook_url (off by default)")
     parser.add_argument("--webhook-host", action="append", default=[], metavar="HOST",
                         help="extra host webhooks may target (repeatable; loopback "
-                             "is always allowed)")
+                             "is allowed by default, but not with --allow-remote)")
     parser.add_argument("--elo", nargs="?", const="ratings.json", default=None,
                         metavar="PATH", help="rate finished games (default file ratings.json)")
     parser.add_argument("--games-dir", default="games", help="where PGNs are saved")
@@ -635,7 +638,8 @@ def main(argv: list[str] | None = None):
         print(f"⚠ Listening on {args.host} without authentication.", file=sys.stderr)
 
     lobby = Lobby(move_timeout=args.move_timeout, webhooks=args.webhooks,
-                  webhook_hosts=args.webhook_host, elo_path=args.elo,
+                  webhook_hosts=args.webhook_host,
+                  loopback_webhooks=not args.allow_remote, elo_path=args.elo,
                   games_dir=args.games_dir)
     server = build_server(lobby)
     print(f"chess-llm MCP server on http://{args.host}:{args.port}/mcp", file=sys.stderr)

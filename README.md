@@ -131,7 +131,7 @@ An agent that does not move within `--move-timeout` seconds (default 300, `0` = 
 | `--host` / `--port` | `127.0.0.1` / `8765` | Where to listen |
 | `--allow-remote` | off | Required for a `--host` other than `127.0.0.1`, `::1` or `localhost`. There is no login: anyone who can reach the port can create games and run built-in players, including paid models. |
 | `--move-timeout` | `300` | Seconds per move before a loss on time |
-| `--webhooks` | off | Lets a seat pass `webhook_url`; the server then POSTs `{game_id, event: "your_turn" \| "game_over", fen, last_move}` to it. Only loopback hosts are allowed, plus any `--webhook-host`; redirects are not followed. |
+| `--webhooks` | off | Lets a seat pass `webhook_url`; the server then POSTs `{game_id, event: "your_turn" \| "game_over", fen, last_move}` to it. Only loopback hosts are allowed, plus any `--webhook-host`; with `--allow-remote`, only `--webhook-host` entries. Redirects are not followed. |
 | `--webhook-host HOST` | — | Another host webhooks may target (repeatable) |
 | `--elo [PATH]` | off | Update ratings (default file `ratings.json`) |
 | `--games-dir` | `games` | Where PGNs go |

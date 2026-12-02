@@ -801,3 +801,11 @@ def test_non_loopback_host_needs_allow_remote(capsys):
         main(["--host", "0.0.0.0"])
     assert exc.value.code == 2
     assert "--allow-remote" in capsys.readouterr().err
+
+
+def test_remote_server_does_not_allow_loopback_webhooks(tmp_path):
+    lobby = make_lobby(tmp_path, webhooks=True, loopback_webhooks=False,
+                       webhook_hosts=["agents.example"])
+    with pytest.raises(GameError, match="not allowed"):
+        lobby.create_game("alice", webhook_url="http://127.0.0.1:6379/")
+    lobby.create_game("bob", webhook_url="https://agents.example/hook")
