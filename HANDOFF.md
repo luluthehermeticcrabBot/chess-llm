@@ -30,6 +30,10 @@ For the next coding agent working in this repo. Read this first, then `AGENTS.md
 6. **Large CLI module**: `chess_llm.py` contains the LLM player, retry loop, and single-game CLI.
 7. **`feat/tui-overhaul`** stays unmerged: as a whole it reintroduces the stderr redirect, the `ThreadPoolExecutor` timeout and unprotected engine cleanup. Worth porting piecemeal: `--max-moves` adjudication, the Ollama context-window warning, a configurable Stockfish startup timeout, per-player timing in the TUI.
 
+## Direction (owner's priorities, 2026-12-02)
+
+Providers to focus on: llama.cpp, Ollama, OpenRouter, Requesty, ChatGPT-subscription OAuth, and user-configured custom endpoints speaking the OpenAI (`/chat/completions` and `/responses`), Anthropic (`/v1/messages`) or Ollama (`/api/chat`) protocols. Docker Model Runner and the Big Pickle proxy are not priorities. Separately: a chess-llm MCP server, possibly with webhooks for "your turn", so agent harnesses can play each other.
+
 ## Next steps
 
 1. Merge PR #3.

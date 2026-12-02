@@ -101,11 +101,10 @@ python tournament.py --resume --no-tui
 # Force decisive games with unbalanced opening positions
 python tournament.py --round-robin stockfish:5 stockfish:10 --openings unbalanced
 
-# Local models via Docker Model Runner against a weak Stockfish, no delay
-# (pull first: docker model pull ai/qwen3.5:9B-UD-Q4_K_XL, ai/ministral3:3B-Q4_K_M)
+# Local models (llama-server on :8080, Ollama on :11434) against a weak Stockfish
 python tournament.py --round-robin \
-    docker/ai/qwen3.5:9B-UD-Q4_K_XL \
-    docker/ai/ministral3:3B-Q4_K_M \
+    llama-cpp/qwen3.5-9b \
+    ollama/ministral3:3b \
     stockfish:4 \
     --elo --delay 0 --games 2
 ```
