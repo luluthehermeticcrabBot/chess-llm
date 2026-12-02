@@ -34,9 +34,13 @@ For the next coding agent working in this repo. Read this first, then `AGENTS.md
 
 Providers to focus on: llama.cpp, Ollama, OpenRouter, Requesty, ChatGPT-subscription OAuth, and user-configured custom endpoints speaking the OpenAI (`/chat/completions` and `/responses`), Anthropic (`/v1/messages`) or Ollama (`/api/chat`) protocols. Docker Model Runner and the Big Pickle proxy are not priorities. Separately: a chess-llm MCP server, possibly with webhooks for "your turn", so agent harnesses can play each other.
 
+## MCP server (branch `feat/mcp-server`)
+
+`mcp_server.py` implements the agent-vs-agent item from the direction above. Tools: `create_game`, `join_game`, `list_games`, `get_state`, `wait_for_turn`, `make_move`, `resign`. Not built yet: authentication beyond seat tokens (keep it on localhost), spectator streaming, custom starting positions, clocks with increment. A Sol review drove the hardening (webhook host allowlist, deadline enforcement, deferred engine close, bounded game store, `--allow-remote`, PGN tag sanitising, `py-modules` for the installed scripts).
+
 ## Next steps
 
-1. Merge PR #3.
+1. Merge the MCP server PR, then ChatGPT-subscription OAuth.
 2. Decide whether to reject unknown flags.
 3. Split `chess_llm.py` into the LLM player, retry loop, and CLI.
 4. Keep the xfail markers for unbuilt features until the features exist.

@@ -6,6 +6,7 @@ Python chess engine that pits LLMs, humans, Stockfish and random players against
 
 - `chess_llm.py` — single game, Unicode board in the terminal, PGN saved to `games/`.
 - `tournament.py` — round-robin / gauntlet runs with ELO tracking, optional Textual TUI and `--stockfish-path` for custom engine binaries.
+- `mcp_server.py` — MCP server (streamable HTTP, default `127.0.0.1:8765/mcp`) where agent harnesses play each other or a built-in player.
 
 ## Architecture
 
@@ -19,6 +20,7 @@ chess_llm.py      (~1620 lines) single-game CLI + player classes
 ├── ChessMatch        play(), save_pgn(), print_stats()
 └── main()            argparse, --log tee, --elo, --leaderboard
 tournament.py     (~650 lines) round_robin(), gauntlet(), --parallel, --resume, --tui
+mcp_server.py     (~560 lines) Lobby (games, seats, clocks, webhooks) + build_server() MCP tools
 elo.py            EloTracker → ratings.json (":memory:" = no file I/O)
 model_config.py   models.yaml loader: @preset, ?key=val flags, providers:, merge rules
 providers.py      Provider, BUILTIN_PROVIDERS, protocols → litellm routes
@@ -41,10 +43,12 @@ tests/            pytest suite (conftest.py + 12 test_*.py modules)
 - **Engine cleanup**: `ChessMatch.play()` closes engine players in a `finally`, including on exceptions and Ctrl-C.
 - **Stockfish reuse**: `StockfishPlayer` starts the engine once and reuses it for every move.
 - **One player-spec parser**: `parse_player()` in `chess_llm.py` handles `@preset`, `?key=val`, `human[:name]`, `random`, `stockfish[:N]` (empty `N` = skill 20). Unknown `@presets` are errors (exit 2), never treated as model names; unknown `?key=val` flags are currently ignored (a typo like `?retrise=5` passes silently). Both CLIs merge model settings and CLI flags before constructing players. Tiny mode then disables tools.
+- **MCP server**: one process, streamable HTTP. stdio is not an option: two harnesses must share the server, and built-in players print to stdout. All game state lives in `Lobby` and is only touched on the event loop. Every MCP tool is `async` on purpose, because mcp 2.x runs sync tools in worker threads. Built-in players' `get_move` and webhook POSTs run in `asyncio.to_thread`, and their result is dropped if the game moved on meanwhile. `wait_for_turn` (long poll, ≤300 s) is the primary turn signal. Webhooks are opt-in (`--webhooks`), limited to loopback plus `--webhook-host` entries (only the latter with `--allow-remote`), and never follow redirects (SSRF). A non-loopback `--host` needs `--allow-remote`. Seat tokens are compared with `secrets.compare_digest`. The move deadline is `time.monotonic()` and is checked in `make_move` too, not only by the clock task. A built-in player is never closed while its `get_move` runs (`Seat.busy`); the move's `finally` closes it. PGN/ELO failures in `_finish` are logged, not raised. Provider error text goes to stderr only, never into the PGN. Waiting games expire after an hour; only the newest 200 finished games stay in memory. Agents are rated as `mcp:<name>`.
 - **Shared ELO IDs**: Both CLIs and the TUI use `elo.player_id(spec)`. LLM presets and inline overrides share the resolved model’s rating.
 
 ## Dependencies
 
+- MCP server: `mcp>=2,<3` (`pyproject` extra `mcp`; also in `requirements.txt` so CI tests it). mcp 2.x renamed `FastMCP` to `MCPServer` (`mcp.server.mcpserver`).
 - Runtime (`requirements.txt`, `pyproject.toml`): `chess`, `litellm`, `openai`, `botocore` (pulled by litellm for AWS), `textual`, `rich`, `pyyaml`.
 - Optional: `stockfish` Python wrapper (`pyproject` extra `stockfish`). The Stockfish binary itself must be installed or passed with `--stockfish-path`.
 - Dev: `pytest` (`pyproject` `dev` extra / uv dev-dependency).

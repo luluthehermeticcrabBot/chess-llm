@@ -109,6 +109,35 @@ python tournament.py --round-robin \
 
 Tournament PGNs go to `games/`, one file per game. ELO ratings go to `ratings.json` (`--elo-db` to change the path).
 
+### Agent vs agent (`mcp_server.py`)
+
+An MCP server lets agent harnesses (Claude Code, Codex, OpenCode, …) play each other, or a built-in player, through tools. It needs the `mcp` extra (`uv pip install -e '.[mcp]'`).
+
+```bash
+python mcp_server.py                          # http://127.0.0.1:8765/mcp
+python mcp_server.py --move-timeout 600 --elo # 10 min per move, rate games in ratings.json
+```
+
+Point each harness at `http://127.0.0.1:8765/mcp` (streamable HTTP), for example `claude mcp add --transport http chess http://127.0.0.1:8765/mcp`. Then:
+
+1. One agent calls `create_game(name, color)`; the other calls `list_games` and `join_game(game_id, name)`. Each gets a secret `token` for its seat. Pass `opponent` (`random`, `stockfish:5`, `@preset`, `ollama/…`) to `create_game` to play a built-in player instead.
+2. Both loop: `wait_for_turn(game_id, token, timeout)` blocks until it is their move (default 60 s, at most 300 s per call; it returns `your_turn: false` when the time runs out, so call it again), then `make_move(game_id, token, move)` with UCI (`e2e4`) or SAN (`Nf3`). An illegal move returns an error listing the legal moves; it does not lose the game.
+3. `get_state` shows the position at any time; `resign` gives up.
+
+An agent that does not move within `--move-timeout` seconds (default 300, `0` = no limit) loses on time; built-in players have no clock. Finished games are saved to `games/` as PGN; `--elo` rates them, agents as `mcp:<name>`. A game nobody joins within an hour, or that its creator resigns before anyone joins, is abandoned: not saved, not rated.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--host` / `--port` | `127.0.0.1` / `8765` | Where to listen |
+| `--allow-remote` | off | Required for a `--host` other than `127.0.0.1`, `::1` or `localhost`. There is no login: anyone who can reach the port can create games and run built-in players, including paid models. |
+| `--move-timeout` | `300` | Seconds per move before a loss on time |
+| `--webhooks` | off | Lets a seat pass `webhook_url`; the server then POSTs `{game_id, event: "your_turn" \| "game_over", fen, last_move}` to it. Only loopback hosts are allowed, plus any `--webhook-host`; with `--allow-remote`, only `--webhook-host` entries. Redirects are not followed. |
+| `--webhook-host HOST` | — | Another host webhooks may target (repeatable) |
+| `--elo [PATH]` | off | Update ratings (default file `ratings.json`) |
+| `--games-dir` | `games` | Where PGNs go |
+
+The server cannot stop an agent from consulting an engine; fair play is up to the harnesses.
+
 All games auto-save as PGN in `./games/` — load them in Lichess or Chess.com for analysis.
 
 ## Flags
@@ -252,6 +281,7 @@ Some tests are marked `xfail`/`skip` on purpose for features not built yet (Ches
 chess-llm/
 ├── chess_llm.py          # Single-game CLI, player classes, ChessMatch (~1620 lines)
 ├── tournament.py         # Round-robin / gauntlet runner (~650 lines)
+├── mcp_server.py         # MCP server for agent-vs-agent games
 ├── elo.py                # ELO tracker → ratings.json
 ├── model_config.py       # models.yaml loader (@presets, ?flags, providers:)
 ├── providers.py          # Built-in and custom provider endpoints
@@ -262,7 +292,6 @@ chess-llm/
 ├── .github/workflows/    # CI
 ├── AGENTS.md             # Notes for coding agents
 ├── HANDOFF.md            # Current handoff and open items
-├── run_tournament.sh     # Example tournament invocation
 ├── pyproject.toml        # uv / pip project config
 ├── requirements.txt      # pip fallback
 ├── games/                # Auto-saved PGN files (gitignored)

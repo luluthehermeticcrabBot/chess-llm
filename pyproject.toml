@@ -15,13 +15,19 @@ dependencies = [
 
 [project.scripts]
 chess-llm = "chess_llm:main"
+chess-llm-mcp = "mcp_server:main"
 
 [project.optional-dependencies]
 stockfish = ["stockfish>=5.0"]
+mcp = ["mcp>=2.0,<3"]
 dev = ["pytest>=8.0"]
 
 [tool.uv]
 dev-dependencies = ["pytest>=8.0"]
 
+[tool.setuptools]
+py-modules = ["chess_llm", "tournament", "elo", "model_config", "providers",
+              "openings", "mcp_server"]
+
 [tool.setuptools.packages.find]
-exclude = ["games*", ".logs*", ".hermes*"]
+exclude = ["games*", ".logs*", ".hermes*", "tests*"]
