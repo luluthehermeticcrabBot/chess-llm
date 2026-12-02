@@ -162,6 +162,8 @@ class ModelConfig:
     def __init__(self, data: dict[str, Any]):
         self._defaults: dict[str, Any] = data.get("defaults", {})
         self._presets: dict[str, dict[str, Any]] = data.get("presets", {})
+        from providers import parse_providers
+        self._providers = parse_providers(data.get("providers"))
 
     @classmethod
     def _config_path(cls) -> Path:
@@ -199,6 +201,10 @@ class ModelConfig:
     def get_preset(self, name: str) -> Optional[dict[str, Any]]:
         """Return the raw preset dict, or None if not found."""
         return self._presets.get(name)
+
+    def get_providers(self) -> dict:
+        """Return the validated [providers] section ({name: Provider})."""
+        return dict(self._providers)
 
     def list_presets(self) -> list[str]:
         """Return sorted list of preset names."""

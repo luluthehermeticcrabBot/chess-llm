@@ -15,6 +15,20 @@
 #   timeout              — API timeout in seconds
 #   reasoning            — low / medium / high / none (provider support varies)
 
+# ── Custom providers (play as <name>/<model>) ─────────────────────
+# protocol: openai-chat (default) | openai-responses | anthropic | ollama
+# anthropic and ollama take the server root as base_url (no /v1).
+# A name that matches a built-in (ollama, llama-cpp, ...) replaces it.
+# See "Custom endpoints" in README.md.
+#
+# providers:
+#   gpu-box:
+#     base_url: http://gpu-box:8000/v1
+#     protocol: openai-chat
+#     api_key_env: GPU_BOX_API_KEY   # optional
+#     headers:                       # optional, ${VAR} is expanded
+#       X-Title: chess-llm
+
 # ── Global defaults (merged under every preset) ────────────────────
 defaults:
   temperature: 0.3

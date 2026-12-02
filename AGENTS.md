@@ -11,7 +11,7 @@ Python chess engine that pits LLMs, humans, Stockfish and random players against
 
 ```
 chess_llm.py      (~1620 lines) single-game CLI + player classes
-├── PROVIDER_PRESETS / _resolve_provider()   prefix → base URL + env var
+├── _resolve_provider() (= providers.resolve_provider)
 ├── _run_with_timeout() / _call_llm()        litellm call with a hard timeout
 ├── LLMPlayer         _build_system(), check_connectivity(), get_move()
 ├── StockfishPlayer, HumanPlayer, RandomPlayer
@@ -20,7 +20,8 @@ chess_llm.py      (~1620 lines) single-game CLI + player classes
 └── main()            argparse, --log tee, --elo, --leaderboard
 tournament.py     (~650 lines) round_robin(), gauntlet(), --parallel, --resume, --tui
 elo.py            EloTracker → ratings.json (":memory:" = no file I/O)
-model_config.py   models.yaml loader: @preset, ?key=val flags, merge rules
+model_config.py   models.yaml loader: @preset, ?key=val flags, providers:, merge rules
+providers.py      Provider, BUILTIN_PROVIDERS, protocols → litellm routes
 models.yaml       named model presets (@qwen3-local, @stockfish-0, …)
 openings.py       starting positions for tournament --openings
 tui/              Textual tournament UI (runner.py, state.py, board.py, elo_view.py)
@@ -30,7 +31,7 @@ tests/            pytest suite (conftest.py + 12 test_*.py modules)
 
 ## Key design decisions
 
-- **Provider presets, not litellm config**: `PROVIDER_PRESETS` maps prefixes (`opencode-go/`, `openrouter/`, `ollama/`, `docker/`, `bigpickle/`, `llama-cpp/`, …) to base URLs and env var names. Set the env var and go.
+- **Providers, not litellm config**: `providers.py` maps a `prefix/` to a `Provider` (base URL, protocol, key env var, headers). Built-ins live in `BUILTIN_PROVIDERS` (`llama-cpp/`, `ollama/`, `openrouter/`, `requesty/`, `openai/`, `opencode-*/`, `docker/`, `bigpickle/`); the `providers:` section of `models.yaml` adds or replaces entries. Each protocol is a litellm route (`openai-chat` → `openai/`, `openai-responses` → `openai/responses/`, `anthropic` → `anthropic/`, `ollama` → `ollama_chat/`), so the move loop is the same for all of them. Unknown prefixes go to litellm unchanged.
 - **Hard timeout, non-blocking**: `_run_with_timeout()` runs the litellm call in a daemon thread and joins with a limit. On timeout it raises `TimeoutError` immediately. Python cannot kill a thread, so the hung call keeps running in the background and its result is discarded. Do not use `with ThreadPoolExecutor` here: its `__exit__` blocks until the hung call finishes, which defeats the timeout.
 - **No stderr redirection**: litellm noise is silenced only through logger levels (`CRITICAL`) and `litellm.suppress_debug_info`. Do not reassign `sys.stderr` at import time or around API calls; that hid argparse errors and tracebacks. (The one exception is `--log`, which tees stdout and stderr into the log file on purpose.)
 - **Retry escalation**: illegal or missing moves get progressively shorter, more forceful messages. Attempt 3 is a single line: `"JUST THE UCI. ONE STRING. Example: Nc3"`.
@@ -76,10 +77,10 @@ CI (`.github/workflows/ci.yml`) runs pytest on Python 3.11–3.13 and the smoke 
   python tournament.py --round-robin @qwen3-local @big-pickle --model-flags "timeout=180"
   ```
   Merge priority (lowest → highest): `defaults:` in models.yaml → named preset → inline `?key=val` → explicit global CLI flags → `--white-flags` / `--black-flags` / `--model-flags`.
-- **Ollama**: `ollama/` routes through Ollama's `/v1` endpoint, not litellm's native handler (which has [tool-calling bugs](https://github.com/BerriAI/litellm/issues/13823)). The model must be pulled and the server running. Default base URL `http://localhost:11434/v1`; override with `--api-base`.
+- **Ollama**: the built-in `ollama/` routes through Ollama's `/v1` endpoint, not litellm's native handler (which has had [tool-calling bugs](https://github.com/BerriAI/litellm/issues/13823)). A custom provider with `protocol: ollama` uses the native `/api/chat` on purpose; with tools, litellm also probes `{base_url}/api/chat/api/show` (a 404 there is harmless). The model must be pulled and the server running. Default base URL `http://localhost:11434/v1`; override with `--api-base`.
 - **Ollama context window**: small default contexts (2K) overflow on the growing prompt. Raise `num_ctx` in a Modelfile. A model that goes silent mid-game usually means context overflow.
 - **Docker Model Runner**: `docker/` routes to `/engines/v1` (port 12434). Models use the `ai/` namespace, e.g. `docker/ai/ministral3:3B-Q4_K_M`. Default context is 4K for GGUF models; raise with `docker model configure --ctx-size 8192 ai/<model>`.
-- **Big Pickle Proxy**: `bigpickle/` routes to `http://localhost:8000/v1`. Start first: `cd bigpickle-proxy && python proxy.py --port 8000`. No API key needed. `big-pickle` and `deepseek-v4-flash-free` are reasoning models with a 16384-token floor (`chess_llm.py`, around line 225); `nemotron-3-super-free` and `mimo-v2.5-free` are non-reasoning. Whether `--reasoning` reaches the model depends on the proxy version; see the note at `PROVIDER_PRESETS`.
+- **Big Pickle Proxy**: `bigpickle/` routes to `http://localhost:8000/v1`. Start first: `cd bigpickle-proxy && python proxy.py --port 8000`. No API key needed. `big-pickle` and `deepseek-v4-flash-free` are reasoning models with a 16384-token floor (`chess_llm.py`, around line 225); `nemotron-3-super-free` and `mimo-v2.5-free` are non-reasoning. Whether `--reasoning` reaches the model depends on the proxy version; see the note at its entry in `providers.py`.
 - **Stockfish startup**: cold systems can take >10 s to start; the popen timeout is 30 s.
 - **No move returned**: small models can reason without ever emitting a UCI move. Try `--no-tools` or more `--retries`.
 - **Empty API responses**: some providers return empty completions; these are retried automatically.
