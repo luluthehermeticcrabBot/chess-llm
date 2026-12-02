@@ -1,267 +1,278 @@
-"""Test provider resolution functionality."""
+"""Test provider resolution: providers.py, models.yaml `providers:` parsing,
+and the chess_llm._resolve_provider alias."""
+
+import os
+import sys
 
 import pytest
-import sys
-import os
 
-# Add parent directory to path to import chess_llm
+# Add parent directory to path to import chess_llm / providers / model_config
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from chess_llm import (
-    PROVIDER_PRESETS,
-    _resolve_provider,
+import chess_llm
+import providers
+from model_config import ModelConfig
+from providers import (
+    BUILTIN_PROVIDERS,
+    NO_KEY,
+    ResolvedModel,
+    parse_providers,
+    resolve_provider,
 )
 
 
-class TestProviderPresets:
-    """Test the PROVIDER_PRESETS dictionary."""
-
-    def test_all_presets_exist(self):
-        """Test that all expected provider presets exist."""
-        expected_prefixes = [
-            "opencode-go",
-            "opencode-zen",
-            "openrouter",
-            "openai",
-            "ollama",
-            "docker",
-            "bigpickle",
-            "llama-cpp",
-        ]
-        
-        for prefix in expected_prefixes:
-            assert prefix in PROVIDER_PRESETS, f"Missing preset: {prefix}"
-
-    def test_opencode_go_preset(self):
-        """Test opencode-go preset configuration."""
-        base_url, key_env = PROVIDER_PRESETS["opencode-go"]
-        assert base_url == "https://opencode.ai/zen/go/v1"
-        assert key_env == "OPENCODE_GO_API_KEY"
-
-    def test_opencode_zen_preset(self):
-        """Test opencode-zen preset configuration."""
-        base_url, key_env = PROVIDER_PRESETS["opencode-zen"]
-        assert base_url == "https://opencode.ai/zen/v1"
-        assert key_env == "OPENCODE_ZEN_API_KEY"
-
-    def test_openrouter_preset(self):
-        """Test openrouter preset configuration."""
-        base_url, key_env = PROVIDER_PRESETS["openrouter"]
-        assert base_url == "https://openrouter.ai/api/v1"
-        assert key_env == "OPENROUTER_API_KEY"
-
-    def test_openai_preset(self):
-        """Test openai preset configuration."""
-        base_url, key_env = PROVIDER_PRESETS["openai"]
-        assert base_url == "https://api.openai.com/v1"
-        assert key_env == "OPENAI_API_KEY"
-
-    def test_ollama_preset(self):
-        """Test ollama preset configuration."""
-        base_url, key_env = PROVIDER_PRESETS["ollama"]
-        assert base_url == "http://localhost:11434/v1"
-        assert key_env is None  # No API key needed
-
-    def test_docker_preset(self):
-        """Test docker preset configuration."""
-        base_url, key_env = PROVIDER_PRESETS["docker"]
-        assert base_url == "http://localhost:12434/engines/v1"
-        assert key_env is None  # No API key needed
-
-    def test_bigpickle_preset(self):
-        """Test bigpickle preset configuration."""
-        base_url, key_env = PROVIDER_PRESETS["bigpickle"]
-        assert base_url == "http://localhost:8000/v1"
-        assert key_env is None  # No API key needed
-
-    def test_llama_cpp_preset(self):
-        """Test llama-cpp preset configuration."""
-        base_url, key_env = PROVIDER_PRESETS["llama-cpp"]
-        assert base_url == "http://localhost:8080/v1"
-        assert key_env is None  # No API key needed
+@pytest.fixture(autouse=True)
+def _isolated_model_config(monkeypatch):
+    """Never read the real models.yaml: every test starts with no user providers."""
+    monkeypatch.setattr(ModelConfig, "_instance", ModelConfig({}))
 
 
-class TestResolveProvider:
-    """Test the _resolve_provider() function."""
+def _with_user_providers(monkeypatch, section):
+    """Install a ModelConfig whose providers: section is `section`.
+    monkeypatch restores the previous _instance afterwards."""
+    monkeypatch.setattr(ModelConfig, "_instance", ModelConfig({"providers": section}))
 
-    def test_opencode_go_model(self, monkeypatch):
-        """Test resolving opencode-go model."""
-        # Clear any existing environment variables
-        monkeypatch.delenv("OPENCODE_GO_API_KEY", raising=False)
-        
-        model_str = "opencode-go/deepseek-v4-pro"
-        litellm_model, api_base, api_key = _resolve_provider(model_str)
-        
-        assert litellm_model == "openai/deepseek-v4-pro"
-        assert api_base == "https://opencode.ai/zen/go/v1"
-        # API key should be None since env var is not set
-        assert api_key is None
 
-    def test_opencode_zen_model(self, monkeypatch):
-        """Test resolving opencode-zen model."""
-        monkeypatch.delenv("OPENCODE_ZEN_API_KEY", raising=False)
-        
-        model_str = "opencode-zen/deepseek-v4-pro"
-        litellm_model, api_base, api_key = _resolve_provider(model_str)
-        
-        assert litellm_model == "openai/deepseek-v4-pro"
-        assert api_base == "https://opencode.ai/zen/v1"
-        assert api_key is None
+# ── Built-in providers ─────────────────────────────────────────────────────────
 
-    def test_openrouter_model(self, monkeypatch):
-        """Test resolving openrouter model."""
-        monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-        
-        model_str = "openrouter/anthropic/claude-sonnet-4"
-        litellm_model, api_base, api_key = _resolve_provider(model_str)
-        
-        # openrouter prefix is preserved
-        assert litellm_model == "openrouter/anthropic/claude-sonnet-4"
-        assert api_base == "https://openrouter.ai/api/v1"
-        assert api_key is None
+BUILTIN_CASES = [
+    # name, base_url, api_key_env, sample model string, expected litellm model
+    ("openai", "https://api.openai.com/v1", "OPENAI_API_KEY",
+     "openai/gpt-4o", "openai/gpt-4o"),
+    ("openrouter", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY",
+     "openrouter/anthropic/claude-sonnet-4", "openrouter/anthropic/claude-sonnet-4"),
+    ("requesty", "https://router.requesty.ai/v1", "REQUESTY_API_KEY",
+     "requesty/some-model", "openai/some-model"),
+    ("opencode-go", "https://opencode.ai/zen/go/v1", "OPENCODE_GO_API_KEY",
+     "opencode-go/deepseek-v4-pro", "openai/deepseek-v4-pro"),
+    ("opencode-zen", "https://opencode.ai/zen/v1", "OPENCODE_ZEN_API_KEY",
+     "opencode-zen/deepseek-v4-pro", "openai/deepseek-v4-pro"),
+    ("llama-cpp", "http://localhost:8080/v1", None,
+     "llama-cpp/model", "openai/model"),
+    ("ollama", "http://localhost:11434/v1", None,
+     "ollama/llama3", "openai/llama3"),
+    ("docker", "http://localhost:12434/engines/v1", None,
+     "docker/ai/ministral3:3B-Q4_K_M", "openai/ai/ministral3:3B-Q4_K_M"),
+    ("bigpickle", "http://localhost:8000/v1", None,
+     "bigpickle/big-pickle", "openai/big-pickle"),
+]
 
-    def test_openai_model(self, monkeypatch):
-        """Test resolving openai model."""
-        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-        
-        model_str = "openai/gpt-4o"
-        litellm_model, api_base, api_key = _resolve_provider(model_str)
-        
-        assert litellm_model == "openai/gpt-4o"
-        assert api_base == "https://api.openai.com/v1"
-        assert api_key is None
 
-    def test_ollama_model(self, monkeypatch):
-        """Test resolving ollama model."""
-        model_str = "ollama/llama3"
-        litellm_model, api_base, api_key = _resolve_provider(model_str)
-        
-        assert litellm_model == "openai/llama3"
-        assert api_base == "http://localhost:11434/v1"
-        # Ollama uses dummy API key
-        assert api_key == "ollama"
+class TestBuiltinProviders:
+    def test_all_builtins_exist(self):
+        expected = [case[0] for case in BUILTIN_CASES]
+        for name in expected:
+            assert name in BUILTIN_PROVIDERS, f"Missing built-in provider: {name}"
+        assert set(BUILTIN_PROVIDERS) == set(expected)
 
-    def test_docker_model(self, monkeypatch):
-        """Test resolving docker model."""
-        model_str = "docker/ai/ministral3:3B-Q4_K_M"
-        litellm_model, api_base, api_key = _resolve_provider(model_str)
-        
-        assert litellm_model == "openai/ai/ministral3:3B-Q4_K_M"
-        assert api_base == "http://localhost:12434/engines/v1"
-        # Docker uses dummy API key
-        assert api_key == "not-needed"
+    @pytest.mark.parametrize("name,base_url,key_env,_model,_litellm", BUILTIN_CASES)
+    def test_builtin_definition(self, name, base_url, key_env, _model, _litellm):
+        p = BUILTIN_PROVIDERS[name]
+        assert p.base_url == base_url
+        assert p.api_key_env == key_env
 
-    def test_bigpickle_model(self, monkeypatch):
-        """Test resolving bigpickle model."""
-        model_str = "bigpickle/big-pickle"
-        litellm_model, api_base, api_key = _resolve_provider(model_str)
-        
-        assert litellm_model == "openai/big-pickle"
-        assert api_base == "http://localhost:8000/v1"
-        # Big Pickle uses dummy API key
-        assert api_key == "not-needed"
+    @pytest.mark.parametrize("name,base_url,key_env,model_str,litellm_model", BUILTIN_CASES)
+    def test_builtin_resolution_maps_model(self, monkeypatch, name, base_url, key_env,
+                                           model_str, litellm_model):
+        if key_env:
+            monkeypatch.delenv(key_env, raising=False)
+        resolved = resolve_provider(model_str)
+        assert resolved.model == litellm_model
+        assert resolved.api_base == base_url
 
-    def test_llama_cpp_model(self, monkeypatch):
-        """Test resolving llama-cpp model."""
-        model_str = "llama-cpp/model"
-        litellm_model, api_base, api_key = _resolve_provider(model_str)
-        
-        assert litellm_model == "openai/model"
-        assert api_base == "http://localhost:8080/v1"
-        # llama-cpp uses dummy API key
-        assert api_key == "not-needed"
+    @pytest.mark.parametrize("name,base_url,key_env,model_str,litellm_model",
+                             [c for c in BUILTIN_CASES if c[2] is not None])
+    def test_keyed_builtin_key_unset_is_none(self, monkeypatch, name, base_url, key_env,
+                                             model_str, litellm_model):
+        monkeypatch.delenv(key_env, raising=False)
+        assert resolve_provider(model_str).api_key is None
 
-    def test_unknown_prefix_passthrough(self):
-        """Test that unknown prefixes pass through unchanged."""
-        model_str = "anthropic/claude-sonnet-4"
-        litellm_model, api_base, api_key = _resolve_provider(model_str)
-        
-        # Should pass through unchanged
-        assert litellm_model == "anthropic/claude-sonnet-4"
-        assert api_base is None
-        assert api_key is None
+    @pytest.mark.parametrize("name,base_url,key_env,model_str,litellm_model",
+                             [c for c in BUILTIN_CASES if c[2] is not None])
+    def test_keyed_builtin_key_from_env(self, monkeypatch, name, base_url, key_env,
+                                        model_str, litellm_model):
+        monkeypatch.setenv(key_env, "test-key-123")
+        assert resolve_provider(model_str).api_key == "test-key-123"
 
-    def test_groq_model(self):
-        """Test resolving groq model (unknown prefix)."""
-        model_str = "groq/llama-3.3-70b"
-        litellm_model, api_base, api_key = _resolve_provider(model_str)
-        
-        # Should pass through unchanged
-        assert litellm_model == "groq/llama-3.3-70b"
-        assert api_base is None
-        assert api_key is None
+    @pytest.mark.parametrize("name,base_url,key_env,model_str,litellm_model",
+                             [c for c in BUILTIN_CASES if c[2] is None])
+    def test_keyless_builtin_sends_not_needed(self, monkeypatch, name, base_url, key_env,
+                                              model_str, litellm_model):
+        monkeypatch.setenv("SOME_UNRELATED_KEY", "ignored")
+        assert resolve_provider(model_str).api_key == NO_KEY == "not-needed"
 
-    def test_plain_model_name(self):
-        """Test resolving plain model name without prefix."""
-        model_str = "gpt-4"
-        litellm_model, api_base, api_key = _resolve_provider(model_str)
-        
-        # Should pass through unchanged
-        assert litellm_model == "gpt-4"
-        assert api_base is None
-        assert api_key is None
+    def test_builtin_resolution_has_no_headers(self):
+        assert resolve_provider("ollama/llama3").headers == {}
 
-    def test_opencode_go_with_env_var(self, monkeypatch):
-        """Test opencode-go model with environment variable set."""
-        monkeypatch.setenv("OPENCODE_GO_API_KEY", "test-key-123")
-        
-        model_str = "opencode-go/deepseek-v4-pro"
-        litellm_model, api_base, api_key = _resolve_provider(model_str)
-        
-        assert litellm_model == "openai/deepseek-v4-pro"
-        assert api_base == "https://opencode.ai/zen/go/v1"
-        assert api_key == "test-key-123"
+    def test_resolved_model_has_four_fields(self):
+        assert ResolvedModel._fields == ("model", "api_base", "api_key", "headers")
 
-    def test_openai_with_env_var(self, monkeypatch):
-        """Test openai model with environment variable set."""
-        monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
-        
-        model_str = "openai/gpt-4o"
-        litellm_model, api_base, api_key = _resolve_provider(model_str)
-        
-        assert litellm_model == "openai/gpt-4o"
-        assert api_base == "https://api.openai.com/v1"
-        assert api_key == "test-openai-key"
+    def test_chess_llm_alias(self):
+        assert chess_llm._resolve_provider is providers.resolve_provider
 
-    def test_ollama_env_var_ignored(self, monkeypatch):
-        """Test that ollama ignores environment variable and uses dummy key."""
-        monkeypatch.setenv("SOME_OLLAMA_KEY", "should-be-ignored")
-        
-        model_str = "ollama/llama3"
-        litellm_model, api_base, api_key = _resolve_provider(model_str)
-        
-        assert litellm_model == "openai/llama3"
-        assert api_base == "http://localhost:11434/v1"
-        # Should use dummy key, not env var
-        assert api_key == "ollama"
 
-    def test_openrouter_prefix_preserved(self, monkeypatch):
-        """Test that openrouter prefix is preserved in litellm_model."""
-        monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-        
-        model_str = "openrouter/model-name"
-        litellm_model, api_base, api_key = _resolve_provider(model_str)
-        
-        # openrouter prefix should be preserved
-        assert litellm_model == "openrouter/model-name"
-        assert api_base == "https://openrouter.ai/api/v1"
+# ── Unknown prefixes pass through ──────────────────────────────────────────────
 
-    def test_model_with_underscores(self, monkeypatch):
-        """Test model names with underscores."""
-        monkeypatch.delenv("OPENCODE_GO_API_KEY", raising=False)
-        
-        model_str = "opencode-go/my_model_v2"
-        litellm_model, api_base, api_key = _resolve_provider(model_str)
-        
-        assert litellm_model == "openai/my_model_v2"
-        assert api_base == "https://opencode.ai/zen/go/v1"
+class TestPassthrough:
+    @pytest.mark.parametrize("model_str", [
+        "anthropic/claude-x",
+        "anthropic/claude-sonnet-4",
+        "groq/llama-3.3-70b",
+        "gpt-4",
+    ])
+    def test_unknown_prefix_passthrough(self, model_str):
+        resolved = resolve_provider(model_str)
+        assert resolved == ResolvedModel(model_str, None, None, {})
 
-    def test_model_with_dashes(self, monkeypatch):
-        """Test model names with dashes."""
-        monkeypatch.delenv("OPENCODE_ZEN_API_KEY", raising=False)
-        
-        model_str = "opencode-zen/my-model-v2"
-        litellm_model, api_base, api_key = _resolve_provider(model_str)
-        
-        assert litellm_model == "openai/my-model-v2"
-        assert api_base == "https://opencode.ai/zen/v1"
+
+# ── Protocol mapping for user providers ────────────────────────────────────────
+
+class TestProtocolMapping:
+    @pytest.mark.parametrize("protocol,expected", [
+        ("openai-chat", "openai/m"),
+        ("openai-responses", "openai/responses/m"),
+        ("anthropic", "anthropic/m"),
+        ("ollama", "ollama_chat/m"),
+    ])
+    def test_protocol_maps_to_litellm_route(self, monkeypatch, protocol, expected):
+        _with_user_providers(monkeypatch, {
+            "up": {"base_url": "http://gpu-box:9000/v1", "protocol": protocol},
+        })
+        resolved = resolve_provider("up/m")
+        assert resolved.model == expected
+        assert resolved.api_base == "http://gpu-box:9000/v1"
+
+    def test_default_protocol_is_openai_chat(self):
+        provs = parse_providers({"p": {"base_url": "http://x/v1"}})
+        assert provs["p"].protocol == "openai-chat"
+
+    def test_default_protocol_resolves_to_openai_chat(self, monkeypatch):
+        _with_user_providers(monkeypatch, {"p": {"base_url": "http://x/v1"}})
+        assert resolve_provider("p/m").model == "openai/m"
+
+    def test_base_url_trailing_slash_stripped(self):
+        provs = parse_providers({"p": {"base_url": "http://x:8000/v1/"}})
+        assert provs["p"].base_url == "http://x:8000/v1"
+
+    def test_base_url_trailing_slash_stripped_in_resolution(self, monkeypatch):
+        _with_user_providers(monkeypatch, {"p": {"base_url": "http://x:8000/v1///"}})
+        assert resolve_provider("p/m").api_base == "http://x:8000/v1"
+
+
+# ── Headers and keys ───────────────────────────────────────────────────────────
+
+class TestHeadersAndKeys:
+    def test_header_env_expansion(self, monkeypatch):
+        monkeypatch.setenv("CHESS_TEST_TOKEN", "abc123")
+        _with_user_providers(monkeypatch, {"p": {
+            "base_url": "http://x/v1",
+            "headers": {"Authorization": "Bearer ${CHESS_TEST_TOKEN}", "X-Title": "chess-llm"},
+        }})
+        assert resolve_provider("p/m").headers == {
+            "Authorization": "Bearer abc123",
+            "X-Title": "chess-llm",
+        }
+
+    def test_user_provider_key_from_env(self, monkeypatch):
+        monkeypatch.setenv("CHESS_TEST_KEY", "k-1")
+        _with_user_providers(monkeypatch, {"p": {
+            "base_url": "http://x/v1", "api_key_env": "CHESS_TEST_KEY",
+        }})
+        assert resolve_provider("p/m").api_key == "k-1"
+
+    def test_user_provider_key_unset_is_none(self, monkeypatch):
+        monkeypatch.delenv("CHESS_TEST_KEY", raising=False)
+        _with_user_providers(monkeypatch, {"p": {
+            "base_url": "http://x/v1", "api_key_env": "CHESS_TEST_KEY",
+        }})
+        assert resolve_provider("p/m").api_key is None
+
+
+# ── User providers: override and extend built-ins ──────────────────────────────
+
+class TestUserProviders:
+    def test_user_provider_overrides_builtin(self, monkeypatch):
+        _with_user_providers(monkeypatch, {"ollama": {"base_url": "http://gpu-box:11434/v1"}})
+        resolved = resolve_provider("ollama/llama3")
+        assert resolved.api_base == "http://gpu-box:11434/v1"
+        assert resolved.model == "openai/llama3"
+        assert resolved.api_key == NO_KEY
+
+    def test_new_user_provider(self, monkeypatch):
+        monkeypatch.setenv("GPU_BOX_KEY", "gpu-secret")
+        _with_user_providers(monkeypatch, {"gpu-box": {
+            "base_url": "http://gpu-box:8000/v1",
+            "api_key_env": "GPU_BOX_KEY",
+            "headers": {"X-Title": "chess-llm"},
+        }})
+        resolved = resolve_provider("gpu-box/some-model")
+        assert resolved == ResolvedModel(
+            "openai/some-model", "http://gpu-box:8000/v1", "gpu-secret",
+            {"X-Title": "chess-llm"},
+        )
+
+    def test_user_provider_overrides_are_restored(self, monkeypatch):
+        """After monkeypatch undoes the override, the built-in is back."""
+        with monkeypatch.context() as m:
+            _with_user_providers(m, {"ollama": {"base_url": "http://elsewhere:1/v1"}})
+            assert resolve_provider("ollama/x").api_base == "http://elsewhere:1/v1"
+        assert resolve_provider("ollama/x").api_base == "http://localhost:11434/v1"
+
+
+# ── parse_providers validation ─────────────────────────────────────────────────
+
+class TestParseProviders:
+    def test_none_is_empty(self):
+        assert parse_providers(None) == {}
+
+    def test_empty_mapping_is_empty(self):
+        assert parse_providers({}) == {}
+
+    def test_non_mapping_section_rejected(self):
+        with pytest.raises(ValueError, match="must be a mapping"):
+            parse_providers(["http://x/v1"])
+
+    def test_string_section_rejected(self):
+        with pytest.raises(ValueError, match="must be a mapping"):
+            parse_providers("http://x/v1")
+
+    def test_bad_name_with_slash_rejected(self):
+        with pytest.raises(ValueError, match="name may only use"):
+            parse_providers({"my/prov": {"base_url": "http://x/v1"}})
+
+    def test_missing_base_url_rejected(self):
+        with pytest.raises(ValueError, match="'base_url' is required"):
+            parse_providers({"p": {"protocol": "openai-chat"}})
+
+    def test_unknown_protocol_rejected(self):
+        with pytest.raises(ValueError, match="protocol 'gemini' is not one of"):
+            parse_providers({"p": {"base_url": "http://x/v1", "protocol": "gemini"}})
+
+    def test_unknown_key_rejected(self):
+        with pytest.raises(ValueError, match="unknown setting\\(s\\) baseurl"):
+            parse_providers({"p": {"base_url": "http://x/v1", "baseurl": "http://y"}})
+
+    def test_headers_not_mapping_rejected(self):
+        with pytest.raises(ValueError, match="'headers' must be a mapping"):
+            parse_providers({"p": {"base_url": "http://x/v1", "headers": ["X-Title: a"]}})
+
+    def test_empty_api_key_env_rejected(self):
+        with pytest.raises(ValueError, match="'api_key_env' must be"):
+            parse_providers({"p": {"base_url": "http://x/v1", "api_key_env": ""}})
+
+    def test_settings_not_mapping_rejected(self):
+        with pytest.raises(ValueError, match="settings must be a mapping"):
+            parse_providers({"p": "http://x/v1"})
+
+    def test_valid_provider_parsed(self):
+        provs = parse_providers({"gpu-box.1_a": {
+            "base_url": " http://gpu-box:8000/v1/ ",
+            "protocol": "anthropic",
+            "api_key_env": "GPU_BOX_KEY",
+            "headers": {"X-N": 1},
+        }})
+        p = provs["gpu-box.1_a"]
+        assert p.base_url == "http://gpu-box:8000/v1"
+        assert p.protocol == "anthropic"
+        assert p.api_key_env == "GPU_BOX_KEY"
+        assert p.headers == {"X-N": "1"}

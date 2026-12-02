@@ -51,83 +51,10 @@ DEBUG = (
     or os.environ.get("DEBUG_CHESS_LLM", "") == "1"
 )
 
-# ── Provider presets ──────────────────────────────────────────────────────────
-#   prefix            → (api_base,                          api_key_env_var)
-#   opencode-go/model → https://opencode.ai/zen/go/v1       OPENCODE_GO_API_KEY
-#   opencode-zen/model→ https://opencode.ai/zen/v1          OPENCODE_ZEN_API_KEY
-#   openrouter/model  → https://openrouter.ai/api/v1        OPENROUTER_API_KEY
-#   openai/model      → https://api.openai.com/v1           OPENAI_API_KEY
-#   ollama/model      → http://localhost:11434/v1           (no key — routes via OpenAI compat endpoint)
-#   docker/model      → http://localhost:12434/engines/v1   (no key — Docker Model Runner)
-#   anthropic/model   → (native litellm, no override needed) ANTHROPIC_API_KEY
-
-PROVIDER_PRESETS: dict[str, tuple[str, str]] = {
-    "opencode-go":  ("https://opencode.ai/zen/go/v1", "OPENCODE_GO_API_KEY"),
-    "opencode-zen": ("https://opencode.ai/zen/v1",    "OPENCODE_ZEN_API_KEY"),
-    "openrouter":   ("https://openrouter.ai/api/v1",  "OPENROUTER_API_KEY"),
-    "openai":       ("https://api.openai.com/v1",     "OPENAI_API_KEY"),
-    # ollama routes through its OpenAI-compatible /v1 endpoint instead of
-    # litellm's native ollama/ handler, which has known bugs with tool calling
-    # (see https://github.com/BerriAI/litellm/issues/13823, #24091, #7570).
-    "ollama":       ("http://localhost:11434/v1",     None),
-    # Docker Model Runner (DMR) — OpenAI-compatible at /engines/v1.
-    # Uses llama.cpp under the hood for GGUF models, vLLM for safetensors.
-    # Port 12434, no real API key needed.
-    "docker":       ("http://localhost:12434/engines/v1", None),
-    # Big Pickle Proxy — OpenAI-compatible proxy that forwards to OpenCode Zen.
-    # No API key needed (uses UUID auth internally). Run proxy.py --port 8000 first.
-    # Free models: big-pickle, deepseek-v4-flash-free, nemotron-3-super-free, mimo-v2.5-free
-    # NOTE: The proxy strips reasoning_effort from forwarded requests, so
-    # --reasoning has no effect through this provider (documented, not an error).
-    "bigpickle":    ("http://localhost:8000/v1", None),
-    # llama.cpp server (llama-server) — OpenAI-compatible /v1 endpoint.
-    # Default port is 8080. Start with: llama-server -m model.gguf --port 8080.
-    # No real API key needed; llama-server ignores it but requires non-empty.
-    "llama-cpp":    ("http://localhost:8080/v1", None),
-}
-
-
-def _resolve_provider(model: str) -> tuple[str, str | None, str | None]:
-    """
-    Parse a model string like 'opencode-go/deepseek-v4-pro' into
-    (litellm_model, api_base_override, api_key).
-
-    For known prefixes (opencode-go, opencode-zen, openrouter, openai),
-    we set the base URL and read the API key from the matching env var.
-    The returned litellm_model strips the prefix for OpenAI-compatible
-    endpoints, or keeps it for providers litellm knows natively (openrouter).
-
-    For unrecognised prefixes (anthropic/, groq/ etc.) we leave
-    api_base + api_key as None and let litellm use its defaults.
-    ollama/ is handled as a known prefix — it routes through Ollama's
-    OpenAI-compatible /v1 endpoint to avoid litellm's broken native handler.
-    """
-    for prefix, (base_url, key_env) in PROVIDER_PRESETS.items():
-        if model.startswith(prefix + "/"):
-            model_name = model[len(prefix) + 1:]  # e.g. "deepseek-v4-pro"
-            # key_env is None for ollama (no real API key needed)
-            api_key = os.environ.get(key_env) if key_env else None
-            # Ollama's /v1 endpoint requires a non-empty API key; "ollama" is
-            # the conventional dummy value (the server ignores it).
-            if prefix == "ollama":
-                api_key = "ollama"
-            # Docker Model Runner accepts any API key; "not-needed" is canonical.
-            if prefix == "docker":
-                api_key = "not-needed"
-            # Big Pickle Proxy also doesn't validate API keys
-            if prefix == "bigpickle":
-                api_key = "not-needed"
-            # llama.cpp server ignores API keys but requires non-empty
-            if prefix == "llama-cpp":
-                api_key = "not-needed"
-            # openrouter is known to litellm natively — keep the prefix
-            if prefix == "openrouter":
-                return model, base_url, api_key
-            # For OpenAI-compatible providers, use openai/ prefix so litellm
-            # routes through its OpenAI-compatible handler
-            return f"openai/{model_name}", base_url, api_key
-
-    return model, None, None
+# ── Providers ─────────────────────────────────────────────────────────────────
+# `prefix/model` → endpoint, protocol and key. Built-ins and the models.yaml
+# `providers:` section live in providers.py.
+from providers import resolve_provider as _resolve_provider  # noqa: E402
 
 
 # ── Quiet litellm's log spam (without touching sys.stderr) ───────────────────
@@ -204,7 +131,7 @@ def _call_llm(
     litellm.set_verbose = False
 
     # Resolve provider preset → overrides base_url / key if applicable
-    resolved_model, preset_base, preset_key = _resolve_provider(model)
+    resolved_model, preset_base, preset_key, preset_headers = _resolve_provider(model)
     effective_base = api_base or preset_base
     effective_key = api_key or preset_key
 
@@ -252,6 +179,8 @@ def _call_llm(
         api_base=effective_base,
         api_key=effective_key,
     )
+    if preset_headers:
+        kwargs["extra_headers"] = preset_headers
     if tools and not tiny:
         kwargs["tools"] = tools
         kwargs["tool_choice"] = "auto"
@@ -594,7 +523,7 @@ class LLMPlayer:
     def check_connectivity(self) -> bool:
         """Quick pre-flight check that the model / API is reachable.
         Returns True on success, raises on failure with a helpful message."""
-        _, preset_base, preset_key = _resolve_provider(self.model)
+        _, preset_base, preset_key, _ = _resolve_provider(self.model)
         base = self.api_base or preset_base
         key = self.api_key or preset_key
 

@@ -22,25 +22,23 @@ A player spec is one of the following (also accepted by `tournament.py`):
 
 | Spec | Description |
 |---|---|
-| `opencode-go/model` | OpenCode Go API (`$OPENCODE_GO_API_KEY`) |
-| `opencode-zen/model` | OpenCode Zen API (`$OPENCODE_ZEN_API_KEY`) |
+| `llama-cpp/model` | Local `llama-server`, `http://localhost:8080/v1` (no key) |
+| `ollama/model` | Local Ollama, `http://localhost:11434/v1` (no key) |
 | `openrouter/model` | OpenRouter API (`$OPENROUTER_API_KEY`) |
+| `requesty/provider/model` | Requesty router (`$REQUESTY_API_KEY`) |
 | `openai/model` | OpenAI API (`$OPENAI_API_KEY`) |
 | `anthropic/model` | Anthropic API via litellm (`$ANTHROPIC_API_KEY`) |
-| `groq/model` | Groq API via litellm (`$GROQ_API_KEY`) |
-| `ollama/model` | Local Ollama, `http://localhost:11434/v1` (no key) |
-| `llama-cpp/model` | Local `llama-server`, `http://localhost:8080/v1` (no key) |
-| `docker/ai/model` | Docker Model Runner, `http://localhost:12434/engines/v1` (no key) |
-| `bigpickle/model` | Local Big Pickle proxy, `http://localhost:8000/v1` (no key) |
+| `opencode-go/model`, `opencode-zen/model` | OpenCode APIs (`$OPENCODE_GO_API_KEY`, `$OPENCODE_ZEN_API_KEY`) |
+| `docker/ai/model`, `bigpickle/model` | Docker Model Runner (`:12434/engines/v1`), Big Pickle proxy (`:8000/v1`) (no key) |
+| `yourserver/model` | Any endpoint you add under `providers:` in `models.yaml` ([Custom endpoints](#custom-endpoints)) |
+| other `litellm-prefix/model` | Passed to litellm unchanged, e.g. `groq/model` (`$GROQ_API_KEY`) |
 | `stockfish`, `stockfish:N` | Stockfish engine, skill `N` 0–20 (default 20) |
 | `human`, `human:NAME` | Terminal input (SAN or UCI notation) |
 | `random` | Random legal moves (baseline) |
 | `@preset` | Named model from `models.yaml` (see below) |
 | `model?key=val&key=val` | Inline per-model flags, e.g. `?retries=5&tiny=true` |
 
-Any other OpenAI-compatible endpoint works through `openai/model` plus `--api-base` and `--api-key` (see [Custom endpoints](#custom-endpoints)).
-
-Unknown `@presets` or `?flags` are errors (exit code 2), not model names.
+Unknown `@presets` are errors (exit code 2), not model names. Unknown `?flags` are currently ignored.
 
 ## Model presets (`models.yaml`)
 
@@ -171,13 +169,14 @@ If the TUI fails to start, an explicit `--tui` shows the error and exits. When t
 | `OPENCODE_GO_API_KEY` | `opencode-go/` provider |
 | `OPENCODE_ZEN_API_KEY` | `opencode-zen/` provider |
 | `OPENROUTER_API_KEY` | `openrouter/` provider |
+| `REQUESTY_API_KEY` | `requesty/` provider |
 | `OPENAI_API_KEY` | `openai/` provider |
 | `ANTHROPIC_API_KEY` | `anthropic/` provider (read by litellm) |
 | `GROQ_API_KEY` | `groq/` provider (read by litellm) |
 | `LLM_CHESS_API_BASE`, `LLM_CHESS_API_KEY` | Default for `--api-base` / `--api-key` |
 | `LLM_CHESS_DEBUG=1` | Verbose model output (also `DEBUG_CHESS_LLM=1`) |
 
-Local providers (`ollama/`, `llama-cpp/`, `docker/`, `bigpickle/`) need no key.
+Local providers (`ollama/`, `llama-cpp/`, `docker/`, `bigpickle/`) need no key. Custom providers read the variable named by their `api_key_env`.
 
 ## How it works
 
@@ -198,17 +197,37 @@ LLM thinks → calls make_move(uci) → python-chess validates:
 
 ## Custom endpoints
 
-Any OpenAI-compatible endpoint works via `--api-base` + `--api-key`:
+Add your own servers under `providers:` in `models.yaml`, then play `name/model`:
 
-```bash
-python chess_llm.py \
-  -w stockfish \
-  -b openai/some-model \
-  --api-base https://your-proxy.com/v1 \
-  --api-key sk-...
+```yaml
+providers:
+  gpu-box:                          # play as gpu-box/<model>
+    base_url: http://gpu-box:8000/v1
+    protocol: openai-chat           # default
+    api_key_env: GPU_BOX_API_KEY    # optional; omit when no key is needed
+    headers:                        # optional; ${VAR} expands from the environment
+      X-Title: chess-llm
+  my-claude-proxy:
+    base_url: https://llm.example.com   # without /v1
+    protocol: anthropic
+    api_key_env: MY_PROXY_KEY
 ```
 
-The `openai/` prefix tells litellm to use the OpenAI-compatible handler.
+| `protocol` | Request | `base_url` |
+|---|---|---|
+| `openai-chat` | `POST {base_url}/chat/completions` | usually ends in `/v1` |
+| `openai-responses` | `POST {base_url}/responses` | usually ends in `/v1` |
+| `anthropic` | `POST {base_url}/v1/messages` | server root, no `/v1` |
+| `ollama` | `POST {base_url}/api/chat` (Ollama's native API) | server root, e.g. `http://host:11434` |
+
+A provider with a built-in name (e.g. `ollama`, `llama-cpp`) replaces the built-in, which is how you point it at another host or port. Mistakes in this section (unknown protocol or setting, missing `base_url`) stop the program with exit code 2.
+
+For a one-off run, `--api-base` and `--api-key` override the endpoint and key of any player:
+
+```bash
+python chess_llm.py -w stockfish -b openai/some-model \
+  --api-base https://your-proxy.com/v1 --api-key sk-...
+```
 
 ## Development
 
@@ -234,7 +253,8 @@ chess-llm/
 ├── chess_llm.py          # Single-game CLI, player classes, ChessMatch (~1620 lines)
 ├── tournament.py         # Round-robin / gauntlet runner (~650 lines)
 ├── elo.py                # ELO tracker → ratings.json
-├── model_config.py       # models.yaml loader (@presets, ?flags)
+├── model_config.py       # models.yaml loader (@presets, ?flags, providers:)
+├── providers.py          # Built-in and custom provider endpoints
 ├── models.yaml           # Named model presets
 ├── openings.py           # Opening positions for --openings
 ├── tui/                  # Textual tournament UI
